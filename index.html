@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FIRE ZONE: Battle Royale 3D</title>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <canvas id="game-canvas" aria-label="Arena 3D Battle Royale"></canvas>
+
+  <!-- Sniper Scope Overlay -->
+  <div id="scope-overlay" class="scope-overlay" hidden aria-hidden="true">
+    <div class="scope-ring">
+      <div class="scope-line-h"></div>
+      <div class="scope-line-v"></div>
+      <div class="scope-dot"></div>
+    </div>
+  </div>
+
+  <!-- Damage / Zone Vignette -->
+  <div id="damage-vignette" class="damage-vignette" aria-hidden="true"></div>
+  <div id="zone-vignette" class="zone-vignette" aria-hidden="true"></div>
+
+  <!-- Lobby Screen -->
+  <main id="lobby-screen" class="lobby-screen">
+    <header class="lobby-header">
+      <div class="brand-badge">
+        <span class="brand-tag">BATTLE ROYALE 3D</span>
+        <h1 class="brand-title">FIRE<span>ZONE</span></h1>
+      </div>
+      <div class="lobby-top-actions">
+        <div class="player-pill">
+          <span class="pill-rank">DIAMANTE II</span>
+          <span id="lobby-player-name" class="pill-name">SOBREVIVENTE</span>
+        </div>
+        <button id="btn-open-settings-lobby" type="button" class="btn-icon" aria-label="Configurações e Controles">
+          ⚙ Config
+        </button>
+      </div>
+    </header>
+
+    <section class="lobby-body">
+      <aside class="lobby-card" aria-label="Personalização do Sobrevivente">
+        <h2 class="card-heading">PERSONAGEM</h2>
+        <div class="skin-grid" id="skin-selector" role="radiogroup" aria-label="Escolha o estilo do personagem">
+          <button type="button" class="skin-btn is-selected" data-skin="classic">
+            <span class="skin-swatch swatch-classic"></span>
+            <span>Alok Neon</span>
+          </button>
+          <button type="button" class="skin-btn" data-skin="crimson">
+            <span class="skin-swatch swatch-crimson"></span>
+            <span>Samurai</span>
+          </button>
+          <button type="button" class="skin-btn" data-skin="cobalt">
+            <span class="skin-swatch swatch-cobalt"></span>
+            <span>Cibernético</span>
+          </button>
+          <button type="button" class="skin-btn" data-skin="gold">
+            <span class="skin-swatch swatch-gold"></span>
+            <span>Dourado</span>
+          </button>
+        </div>
+
+        <h2 class="card-heading">ARSENAL DO MAPA</h2>
+        <ul class="info-list">
+          <li><strong>Sem Armas ao Cair</strong> — Todos começam apenas com os punhos!</li>
+          <li><strong>MP40 / M1887</strong> — Curta distância dentro de casas e galpões</li>
+          <li><strong>SCAR / M4A1</strong> — Rifles de precisão (Mira 2x)</li>
+          <li><strong>AWM / Katana</strong> — Sniper 6x e lâmina letal no loot</li>
+          <li><strong>Parede de Gel [G]</strong> — Looteie e crie cobertura instantânea</li>
+        </ul>
+      </aside>
+
+      <div class="lobby-spacer">
+        <div class="lobby-hint">Arraste para girar o personagem • Entre nas casas e galpões para lootear</div>
+      </div>
+
+      <aside class="lobby-right">
+        <div class="mode-card">
+          <span class="mode-label">MAPA EXPLORÁVEL</span>
+          <h2 class="mode-name">BERMUDA COMPLETA</h2>
+          <p class="mode-meta">Casas de 2 andares • Galpões • Contêineres • Clock Tower</p>
+        </div>
+
+        <!-- Multiplayer Room Card -->
+        <div class="mp-card" aria-label="Sala Multiplayer">
+          <div class="mp-header">
+            <h3>MULTIPLAYER COM AMIGOS</h3>
+            <span id="mp-status-dot" class="mp-status">Conectando...</span>
+          </div>
+
+          <div id="mp-no-room" class="mp-no-room">
+            <button id="btn-create-room" type="button" class="btn-mp-create">CRIAR SALA</button>
+            <div class="mp-join-row">
+              <input id="input-room-code" type="text" maxlength="6" placeholder="Código (ex: A7K2P)" aria-label="Código da sala">
+              <button id="btn-join-room" type="button" class="btn-mp-join">ENTRAR</button>
+            </div>
+            <p id="mp-error-msg" class="mp-error" hidden></p>
+          </div>
+
+          <div id="mp-in-room" class="mp-in-room" hidden>
+            <div class="room-code-bar">
+              <div>
+                <span class="room-label">SALA:</span>
+                <strong id="room-code-display" class="room-code">-----</strong>
+              </div>
+              <button id="btn-copy-invite" type="button" class="btn-copy">Copiar Link</button>
+              <button id="btn-leave-room" type="button" class="btn-leave">Sair</button>
+            </div>
+
+            <div class="room-mode-row">
+              <button id="btn-mode-squad" type="button" class="mode-pill is-active">Esquadrão (Co-op)</button>
+              <button id="btn-mode-pvp" type="button" class="mode-pill">Todos vs Todos</button>
+            </div>
+
+            <ul id="room-players-list" class="room-players"></ul>
+          </div>
+        </div>
+
+        <details class="controls-preview">
+          <summary>COMANDOS RÁPIDOS</summary>
+          <div class="keys-grid">
+            <span><kbd>WASD</kbd> Mover</span>
+            <span><kbd>Shift</kbd> Correr</span>
+            <span><kbd>Espaço</kbd> Pular</span>
+            <span><kbd>C</kbd> Agachar</span>
+            <span><kbd>Mouse</kbd> Mirar / Atirar</span>
+            <span><kbd>Botão Dir.</kbd> Mira Zoom</span>
+            <span><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> Armas</span>
+            <span><kbd>R</kbd> Recarregar</span>
+            <span><kbd>F</kbd> Pular / Loot</span>
+            <span><kbd>G</kbd> Parede de Gel</span>
+            <span><kbd>H</kbd> Kit Médico</span>
+            <span><kbd>Esc</kbd> Pausa</span>
+          </div>
+        </details>
+
+        <button id="btn-start-match" type="button" class="btn-play">
+          JOGAR SOLO (BOTS)
+        </button>
+      </aside>
+    </section>
+  </main>
+
+  <!-- In-Game HUD -->
+  <section id="hud-screen" class="hud-screen" hidden aria-label="Interface da Partida">
+    <!-- Top Left: Minimap -->
+    <div class="hud-top-left">
+      <div class="minimap-frame">
+        <canvas id="minimap-canvas" width="170" height="170" aria-label="Minimapa"></canvas>
+        <div id="poi-label" class="poi-label">BERMUDA</div>
+      </div>
+      <div id="zone-timer-box" class="zone-timer-box">
+        <span class="zone-dot"></span>
+        <span id="zone-status-text">Zona em 45s</span>
+        <span id="fps-counter" class="fps-badge">60 FPS</span>
+      </div>
+    </div>
+
+    <!-- Top Center: Plane / Zone Banner -->
+    <div class="hud-top-center">
+      <div id="match-banner" class="match-banner" hidden></div>
+      <div id="compass-bar" class="compass-bar">N • NE • L • SE • S</div>
+    </div>
+
+    <!-- Top Right: Alive, Kills & Kill Feed -->
+    <div class="hud-top-right">
+      <div class="counters-row">
+        <div class="counter-box">
+          <span class="counter-label">VIVOS</span>
+          <strong id="hud-alive" class="counter-value">20</strong>
+        </div>
+        <div class="counter-box counter-kills">
+          <span class="counter-label">ABATES</span>
+          <strong id="hud-kills" class="counter-value">0</strong>
+        </div>
+        <button id="btn-pause-hud" type="button" class="btn-hud-pause" aria-label="Pausar (Esc)">❚❚</button>
+      </div>
+      <ul id="kill-feed" class="kill-feed" aria-live="polite"></ul>
+    </div>
+
+    <!-- Center: Crosshair, Hitmarker, Floating Damage, Prompts -->
+    <div id="crosshair" class="crosshair" aria-hidden="true">
+      <span class="ch-line ch-top"></span>
+      <span class="ch-line ch-bottom"></span>
+      <span class="ch-line ch-left"></span>
+      <span class="ch-line ch-right"></span>
+      <span class="ch-center"></span>
+    </div>
+    <div id="hitmarker" class="hitmarker" aria-hidden="true"></div>
+    <div id="damage-numbers" class="damage-numbers" aria-hidden="true"></div>
+
+    <div id="plane-prompt" class="center-prompt" hidden>
+      <p class="prompt-title">AVIÃO SOBRE A ILHA</p>
+      <p class="prompt-sub">Pressione <kbd>F</kbd> ou <kbd>Espaço</kbd> para pular de paraquedas</p>
+    </div>
+
+    <div id="parachute-hud" class="parachute-hud" hidden>
+      <div class="alt-bar">
+        <span>ALTITUDE</span>
+        <strong id="hud-altitude">120m</strong>
+      </div>
+      <p class="prompt-sub">Use <kbd>W</kbd> para mergulhar rápido</p>
+    </div>
+
+    <div id="loot-prompt" class="loot-prompt" hidden></div>
+    <div id="channel-bar" class="channel-bar" hidden>
+      <span id="channel-label">Usando Kit Médico...</span>
+      <div class="channel-track"><div id="channel-fill" class="channel-fill"></div></div>
+    </div>
+
+    <div id="pointer-lock-hint" class="pointer-hint" hidden>
+      Clique na tela para travar a mira com o mouse
+    </div>
+
+    <!-- Bottom Center: Vitals, Utility & Weapons -->
+    <footer class="hud-bottom">
+      <div class="utility-slots">
+        <button id="btn-medkit" type="button" class="util-slot" title="Kit Médico [H]">
+          <span class="util-key">H</span>
+          <span class="util-icon">✚</span>
+          <span id="hud-medkits" class="util-count">0</span>
+        </button>
+        <button id="btn-gloowall" type="button" class="util-slot util-gloo" title="Parede de Gel [G]">
+          <span class="util-key">G</span>
+          <span class="util-icon">🛡</span>
+          <span id="hud-gloowalls" class="util-count">0</span>
+        </button>
+      </div>
+
+      <div class="vitals-panel">
+        <div class="gear-row">
+          <span id="hud-helmet" class="gear-badge">Capacete Lv.0</span>
+          <span id="hud-vest" class="gear-badge">Colete Lv.0</span>
+          <span id="hud-stance" class="gear-badge stance-badge">EM PÉ</span>
+        </div>
+        <div class="hp-bar-outer">
+          <div id="hud-hp-fill" class="hp-bar-fill"></div>
+          <span id="hud-hp-text" class="hp-bar-text">200 / 200</span>
+        </div>
+      </div>
+
+      <div class="weapon-slots">
+        <div id="slot-0" class="weapon-slot">
+          <span class="slot-num">1</span>
+          <div class="slot-info">
+            <strong id="slot-0-name">Vazio</strong>
+            <span id="slot-0-ammo">-- / --</span>
+          </div>
+        </div>
+        <div id="slot-1" class="weapon-slot">
+          <span class="slot-num">2</span>
+          <div class="slot-info">
+            <strong id="slot-1-name">Vazio</strong>
+            <span id="slot-1-ammo">-- / --</span>
+          </div>
+        </div>
+        <div id="slot-2" class="weapon-slot is-active">
+          <span class="slot-num">3</span>
+          <div class="slot-info">
+            <strong id="slot-2-name">Punhos</strong>
+            <span id="slot-2-ammo">∞</span>
+          </div>
+        </div>
+      </div>
+    </footer>
+  </section>
+
+  <!-- Match Result Overlay (BOOYAH / ELIMINADO) -->
+  <section id="result-screen" class="result-screen" hidden aria-label="Resultado da Partida">
+    <div class="result-card">
+      <p id="result-rank-badge" class="result-rank">#1 / 20</p>
+      <h2 id="result-title" class="result-title">BOOYAH!</h2>
+      <p id="result-subtitle" class="result-subtitle">Você dominou a Ilha de Bermuda!</p>
+
+      <dl class="stats-grid">
+        <div class="stat-item">
+          <dt>ABATES</dt>
+          <dd id="stat-kills">0</dd>
+        </div>
+        <div class="stat-item">
+          <dt>DANO CAUSADO</dt>
+          <dd id="stat-damage">0</dd>
+        </div>
+        <div class="stat-item">
+          <dt>CAPAS (HEADSHOTS)</dt>
+          <dd id="stat-headshots">0</dd>
+        </div>
+        <div class="stat-item">
+          <dt>TEMPO VIVO</dt>
+          <dd id="stat-time">00:00</dd>
+        </div>
+      </dl>
+
+      <div class="result-actions">
+        <button id="btn-play-again" type="button" class="btn-play">JOGAR NOVAMENTE</button>
+        <button id="btn-back-lobby" type="button" class="btn-secondary">VOLTAR AO LOBBY</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Settings / Pause Native Dialog -->
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title" closedby="any">
+    <div class="dialog-header">
+      <h1 id="settings-title">CONFIGURAÇÕES</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="btn-close" aria-label="Fechar">✕</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <label class="setting-row">
+        <span>Nome do Jogador</span>
+        <input id="input-player-name" type="text" maxlength="14" value="SOBREVIVENTE">
+      </label>
+      <label class="setting-row">
+        <span>Sensibilidade da Mira (<strong id="sens-value">1.0</strong>)</span>
+        <input id="input-sensitivity" type="range" min="0.3" max="2.5" step="0.1" value="1.0">
+      </label>
+      <label class="setting-row">
+        <span>Volume dos Efeitos (<strong id="vol-value">70%</strong>)</span>
+        <input id="input-volume" type="range" min="0" max="1" step="0.05" value="0.7">
+      </label>
+      <label class="setting-row">
+        <span>Qualidade Gráfica</span>
+        <select id="input-graphics-quality">
+          <option value="high" selected>ALTO (60 FPS • PBR + Sombras + IBL)</option>
+          <option value="ultra">ULTRA RT (GTAO + Bloom + Sharpen)</option>
+          <option value="medium">LEVE (Máximo FPS)</option>
+        </select>
+      </label>
+      <label class="setting-row setting-checkbox">
+        <span>Coleta Automática (Auto-Loot)</span>
+        <input id="input-autoloot" type="checkbox" checked>
+      </label>
+    </div>
+    <div class="dialog-footer">
+      <button id="btn-quit-match" type="button" class="btn-danger" hidden>ABANDONAR PARTIDA</button>
+      <form method="dialog">
+        <button type="submit" value="resume" class="btn-play btn-small" autofocus>CONTINUAR</button>
+      </form>
+    </div>
+  </dialog>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
