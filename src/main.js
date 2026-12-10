@@ -185,8 +185,8 @@ player.onDeployGloo = (gw, x, z, yaw) => {
 // Multiplayer Events
 const inviteRoomCode = new URLSearchParams(location.search).get('sala');
 
-mp.on('connection', (online) => {
-  mpStatusDot.textContent = online ? '● Online' : '● Offline (Solo)';
+mp.on('connection', ({ online, mode }) => {
+  mpStatusDot.textContent = online ? `● Online (${mode})` : '● Offline (Solo)';
   mpStatusDot.classList.toggle('is-online', online);
   if (!online) renderRoomUI(null);
 });
