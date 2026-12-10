@@ -15,10 +15,10 @@ import { createWeaponInstance } from './weapons.js';
 import { sound } from './audio.js';
 
 const canvas = document.getElementById('game-canvas');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(1);
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = false;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
@@ -30,17 +30,18 @@ canvas.addEventListener('webglcontextlost', (e) => {
 
 const scene = new THREE.Scene();
 
-// Procedural HDR Sky + Sun + Ocean IBL for Raytraced Reflections across all PBR materials!
 const hdrEnvTex = createHDRSkyEnvironment(renderer);
 scene.environment = hdrEnvTex;
-scene.environmentIntensity = 0.92;
+scene.environmentIntensity = 0.45;
 
-const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 750);
-
-// GPU-Safe AAA Ray-Tracing Simulation Pipeline (Render -> GTAO -> HDR Bloom -> CAS Sharpen -> ACES)
-const rtPipeline = createRaytracingComposer(renderer, scene, camera);
+const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 600);
 
 const world = new GameWorld(scene);
+const rtPipeline = createRaytracingComposer(renderer, scene, camera, (level) => {
+  world.setGraphicsQuality(level);
+  scene.environmentIntensity = level === 'medium' ? 0.45 : 0.88;
+});
+world.setGraphicsQuality('medium');
 const effects = new EffectsManager(scene);
 const player = new PlayerController(scene, world, 'classic');
 const botManager = new BotManager(scene, world, effects);
@@ -124,7 +125,7 @@ scene.add(lobbyPedestal);
 // Game State
 let gameMode = 'LOBBY';
 let selectedSkin = 'classic';
-let playerName = 'SOBREVIVENTE';
+let playerName = (localStorage.getItem('ff_nickname') || 'SOBREVIVENTE').slice(0, 14).toUpperCase();
 let sensitivity = 1.0;
 let autoLootEnabled = true;
 let matchElapsed = 0;
@@ -156,6 +157,28 @@ const volVal = document.getElementById('vol-value');
 const inputAutoLoot = document.getElementById('input-autoloot');
 const lobbyPlayerNameEl = document.getElementById('lobby-player-name');
 
+// Sync saved nickname to both Lobby input & Settings input
+inputName.value = playerName;
+lobbyPlayerNameEl.value = playerName;
+
+function setPlayerNickname(raw) {
+  const clean = String(raw || '').trim().toUpperCase().slice(0, 14);
+  playerName = clean || 'SOBREVIVENTE';
+  localStorage.setItem('ff_nickname', playerName);
+  if (inputName.value.toUpperCase() !== playerName) inputName.value = playerName;
+  if (lobbyPlayerNameEl.value.toUpperCase() !== playerName) lobbyPlayerNameEl.value = playerName;
+  mp.updateProfile(playerName, selectedSkin);
+}
+
+lobbyPlayerNameEl.addEventListener('input', () => {
+  const val = lobbyPlayerNameEl.value.toUpperCase().slice(0, 14);
+  playerName = val.trim() || 'SOBREVIVENTE';
+  inputName.value = val;
+  localStorage.setItem('ff_nickname', playerName);
+  mp.updateProfile(playerName, selectedSkin);
+});
+lobbyPlayerNameEl.addEventListener('blur', () => setPlayerNickname(lobbyPlayerNameEl.value));
+
 // Multiplayer DOM
 const mpStatusDot = document.getElementById('mp-status-dot');
 const mpNoRoom = document.getElementById('mp-no-room');
@@ -164,8 +187,6 @@ const mpErrorMsg = document.getElementById('mp-error-msg');
 const inputRoomCode = document.getElementById('input-room-code');
 const roomCodeDisplay = document.getElementById('room-code-display');
 const roomPlayersList = document.getElementById('room-players-list');
-const btnModeSquad = document.getElementById('btn-mode-squad');
-const btnModePvp = document.getElementById('btn-mode-pvp');
 
 // Wire player loot & gloo wall hooks for multiplayer synchronization
 player.onRequestPickup = (item) => {
@@ -193,7 +214,9 @@ mp.on('connection', ({ online, mode }) => {
 
 mp.on('welcome', () => {
   if (inviteRoomCode && !mp.isInRoom()) {
-    mp.joinRoom(inviteRoomCode, playerName, selectedSkin);
+    setTimeout(() => {
+      if (!mp.isInRoom()) mp.joinRoom(inviteRoomCode, playerName, selectedSkin);
+    }, 300);
   }
 });
 
@@ -315,7 +338,7 @@ mp.on('remote_bot_hit', (msg) => {
 
 mp.on('match_end', (msg) => {
   if (gameMode !== 'PLAYING') return;
-  const victory = mp.room?.mode === 'squad' ? msg.victory && player.alive : msg.winnerId === mp.myId;
+  const victory = Boolean(msg.victory && (msg.winnerId ? msg.winnerId === mp.myId : player.alive));
   const rank = victory ? 1 : Math.max(2, parseInt(hud.aliveEl.textContent, 10) || 2);
   endMatch(victory, rank);
 });
@@ -336,10 +359,6 @@ function renderRoomUI(room) {
   roomCodeDisplay.textContent = room.code;
 
   const isHost = room.hostId === mp.myId;
-  btnModeSquad.classList.toggle('is-active', room.mode === 'squad');
-  btnModePvp.classList.toggle('is-active', room.mode === 'pvp');
-  btnModeSquad.disabled = !isHost;
-  btnModePvp.disabled = !isHost;
 
   roomPlayersList.innerHTML = '';
   for (const p of room.players) {
@@ -350,12 +369,12 @@ function renderRoomUI(room) {
   }
 
   btnStartMatch.disabled = !isHost;
-  btnStartMatch.textContent = isHost ? `COMEÇAR COM SALA (${room.players.length})` : 'AGUARDANDO LÍDER...';
+  btnStartMatch.textContent = isHost ? `COMEÇAR COM SALA (${room.players.length}/50)` : `AGUARDANDO LÍDER (${room.players.length}/50)...`;
 }
 
 document.getElementById('btn-create-room').addEventListener('click', () => {
   mpErrorMsg.hidden = true;
-  mp.createRoom(playerName, selectedSkin, 'squad');
+  mp.createRoom(playerName, selectedSkin, 'pvp');
 });
 
 document.getElementById('btn-join-room').addEventListener('click', () => {
@@ -379,9 +398,6 @@ document.getElementById('btn-copy-invite').addEventListener('click', () => {
     btn.textContent = 'Copiar Link';
   }, 1800);
 });
-
-btnModeSquad.addEventListener('click', () => mp.setMode('squad'));
-btnModePvp.addEventListener('click', () => mp.setMode('pvp'));
 
 // Window resize & Graphics quality selector
 window.addEventListener('resize', () => {
@@ -522,8 +538,10 @@ function openSettings(inMatch) {
 document.getElementById('btn-open-settings-lobby').addEventListener('click', () => openSettings(false));
 
 inputName.addEventListener('input', () => {
-  playerName = inputName.value.trim().toUpperCase() || 'SOBREVIVENTE';
-  lobbyPlayerNameEl.textContent = playerName;
+  const val = inputName.value.toUpperCase().slice(0, 14);
+  playerName = val.trim() || 'SOBREVIVENTE';
+  lobbyPlayerNameEl.value = val;
+  localStorage.setItem('ff_nickname', playerName);
   mp.updateProfile(playerName, selectedSkin);
 });
 
@@ -889,41 +907,44 @@ function animate(now) {
       prevZoneState = world.zoneState;
 
       player.update(dt, keys, camera, autoLootEnabled);
-      world.updateSunShadowFocus(player.position);
+      if (renderer.shadowMap.enabled) world.updateSunShadowFocus(player.position);
       mp.update(dt, player);
 
       if (mp.isHost()) {
-        botManager.update(
-          dt,
-          player,
-          mp.remotePlayers,
-          handleLocalBotKill,
-          (dmg, attacker) => {
-            if (attacker) lastAttacker = { id: null, name: attacker.name, isHeadshot: false };
-            if (!player.alive && !deathReported) {
-              deathReported = true;
+        if (botManager.bots.length > 0) {
+          botManager.update(
+            dt,
+            player,
+            mp.remotePlayers,
+            handleLocalBotKill,
+            (dmg, attacker) => {
+              if (attacker) lastAttacker = { id: null, name: attacker.name, isHeadshot: false };
+              if (!player.alive && !deathReported) {
+                deathReported = true;
+                if (mp.isInRoom()) {
+                  mp.send({ type: 'player_died', attackerName: lastAttacker.name });
+                } else {
+                  hud.addKillFeed(lastAttacker.name, player.name, false, true);
+                }
+              }
+            },
+            (targetId, dmg, hitPart, bot) => {
               if (mp.isInRoom()) {
-                mp.send({ type: 'player_died', attackerName: lastAttacker.name });
-              } else {
-                hud.addKillFeed(lastAttacker.name, player.name, false, true);
+                mp.send({ type: 'bot_hit_player', targetId, damage: dmg, hitPart, attackerName: bot.name });
               }
             }
-          },
-          (targetId, dmg, hitPart, bot) => {
-            if (mp.isInRoom()) {
-              mp.send({ type: 'bot_hit_player', targetId, damage: dmg, hitPart, attackerName: bot.name });
-            }
-          }
-        );
+          );
+        }
 
         if (mp.isInRoom()) {
           botSyncTimer += dt;
-          if (botSyncTimer >= 0.07) {
+          const syncRate = botManager.bots.length > 0 ? 0.07 : 0.45;
+          if (botSyncTimer >= syncRate) {
             botSyncTimer = 0;
             mp.send({
               type: 'bots_sync',
               aliveCount: botManager.bots.filter((b) => b.alive).length,
-              bots: botManager.exportSnapshot(),
+              bots: botManager.bots.length > 0 ? botManager.exportSnapshot() : [],
               zone: {
                 cx: world.zoneCenter.x,
                 cz: world.zoneCenter.y,
@@ -965,7 +986,7 @@ function animate(now) {
       nearestLoot,
       targetingEnemy,
       mp.remotePlayers,
-      mp.room?.mode === 'squad'
+      false
     );
   }
 

@@ -51,30 +51,19 @@ function send(ws, payload) {
 function checkRoomVictory(room) {
   if (room.state !== 'PLAYING') return;
   const aliveHumans = Array.from(room.players.values()).filter((p) => p.alive);
-  const aliveBotsCount = room.aliveBots;
 
-  if (room.mode === 'squad') {
-    // Co-op: win when all bots are dead and at least 1 human is alive
-    if (aliveHumans.length === 0) {
-      room.state = 'LOBBY';
-      broadcast(room, { type: 'match_end', victory: false, winnerName: 'Bots' });
-    } else if (aliveBotsCount <= 0) {
-      room.state = 'LOBBY';
-      broadcast(room, { type: 'match_end', victory: true, winnerName: 'ESQUADRÃO' });
-    }
-  } else {
-    // PvP + Bots: win when total alive <= 1
-    const totalAlive = aliveHumans.length + aliveBotsCount;
-    if (totalAlive <= 1) {
-      room.state = 'LOBBY';
-      const winner = aliveHumans[0];
-      broadcast(room, {
-        type: 'match_end',
-        victory: Boolean(winner),
-        winnerId: winner?.id || null,
-        winnerName: winner?.name || 'Bot',
-      });
-    }
+  if (aliveHumans.length === 0) {
+    room.state = 'LOBBY';
+    broadcast(room, { type: 'match_end', victory: false, winnerName: 'Zona Segura' });
+  } else if (room.startedWithPlayers >= 2 && aliveHumans.length === 1) {
+    room.state = 'LOBBY';
+    const winner = aliveHumans[0];
+    broadcast(room, {
+      type: 'match_end',
+      victory: true,
+      winnerId: winner.id,
+      winnerName: winner.name,
+    });
   }
 }
 
@@ -153,11 +142,12 @@ async function startServer() {
         const room = {
           code,
           hostId: clientId,
-          mode: msg.mode === 'pvp' ? 'pvp' : 'squad',
+          mode: 'pvp',
           state: 'LOBBY',
           players: new Map(),
           takenLoot: new Set(),
           aliveBots: 0,
+          startedWithPlayers: 1,
         };
         room.players.set(clientId, {
           id: clientId,
@@ -185,8 +175,8 @@ async function startServer() {
           send(ws, { type: 'error', message: 'Partida já está em andamento nesta sala.' });
           return;
         }
-        if (room.players.size >= 8) {
-          send(ws, { type: 'error', message: 'Sala cheia (máximo 8 jogadores).' });
+        if (room.players.size >= 50) {
+          send(ws, { type: 'error', message: 'Sala cheia (máximo 50 jogadores).' });
           return;
         }
         leaveCurrentRoom();
@@ -232,9 +222,10 @@ async function startServer() {
       if (msg.type === 'start_match' && room.hostId === clientId && room.state === 'LOBBY') {
         room.state = 'PLAYING';
         room.takenLoot.clear();
-        const totalSurvivors = 20;
-        const botCount = Math.max(4, totalSurvivors - room.players.size);
-        room.aliveBots = botCount;
+        // Multiplayer rooms have 0 bots — strictly friends only!
+        const botCount = 0;
+        room.aliveBots = 0;
+        room.startedWithPlayers = room.players.size;
         for (const p of room.players.values()) {
           p.alive = true;
           p.kills = 0;

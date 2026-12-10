@@ -30,10 +30,11 @@
         <h1 class="brand-title">FIRE<span>ZONE</span></h1>
       </div>
       <div class="lobby-top-actions">
-        <div class="player-pill">
+        <label class="player-pill" title="Clique para trocar seu Nickname">
           <span class="pill-rank">DIAMANTE II</span>
-          <span id="lobby-player-name" class="pill-name">SOBREVIVENTE</span>
-        </div>
+          <input id="lobby-player-name" class="pill-name-input" type="text" maxlength="14" value="SOBREVIVENTE" aria-label="Seu Nickname">
+          <span class="pill-edit" aria-hidden="true">✎</span>
+        </label>
         <button id="btn-open-settings-lobby" type="button" class="btn-icon" aria-label="Configurações e Controles">
           ⚙ Config
         </button>
@@ -110,8 +111,9 @@
             </div>
 
             <div class="room-mode-row">
-              <button id="btn-mode-squad" type="button" class="mode-pill is-active">Esquadrão (Co-op)</button>
-              <button id="btn-mode-pvp" type="button" class="mode-pill">Todos vs Todos</button>
+              <span class="mode-pill is-active" style="grid-column: 1 / -1; text-align: center;">
+                MODO: SOMENTE AMIGOS (0 BOTS • ATÉ 50 JOGADORES)
+              </span>
             </div>
 
             <ul id="room-players-list" class="room-players"></ul>
@@ -324,9 +326,9 @@
       <label class="setting-row">
         <span>Qualidade Gráfica</span>
         <select id="input-graphics-quality">
-          <option value="high" selected>ALTO (60 FPS • PBR + Sombras + IBL)</option>
-          <option value="ultra">ULTRA RT (GTAO + Bloom + Sharpen)</option>
-          <option value="medium">LEVE (Máximo FPS)</option>
+          <option value="medium" selected>LEVE (Qualquer PC • Máximo FPS)</option>
+          <option value="high">ALTO (Sombras + Oceano Reflexivo)</option>
+          <option value="ultra">ULTRA (GTAO + Bloom)</option>
         </select>
       </label>
       <label class="setting-row setting-checkbox">

@@ -189,9 +189,9 @@ const CinematicRTFinishShader = {
   `,
 };
 
-// 3. Adaptive Pipeline: Direct Fast Render by default ('high' 60 FPS), or Full Post-Processing ('ultra')
-export function createRaytracingComposer(renderer, scene, camera) {
-  let quality = 'high';
+// 3. Adaptive Pipeline: Lightweight 60 FPS on ANY PC by default ('medium'), with 'high' & 'ultra' options
+export function createRaytracingComposer(renderer, scene, camera, onQualityChange = null) {
+  let quality = 'medium';
   let composer = null;
   let gtaoPass = null;
   let bloomPass = null;
@@ -256,20 +256,21 @@ export function createRaytracingComposer(renderer, scene, camera) {
     quality = level;
     if (level === 'ultra') {
       ensureComposer();
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.4));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.35));
       renderer.shadowMap.enabled = true;
       gtaoPass.enabled = true;
       bloomPass.enabled = true;
       finishPass.enabled = true;
       setSize(window.innerWidth, window.innerHeight);
     } else if (level === 'high') {
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.15));
       renderer.shadowMap.enabled = true;
     } else {
       renderer.setPixelRatio(1);
       renderer.shadowMap.enabled = false;
     }
     renderer.setSize(window.innerWidth, window.innerHeight);
+    if (onQualityChange) onQualityChange(level);
   }
 
   function render() {
@@ -284,8 +285,7 @@ export function createRaytracingComposer(renderer, scene, camera) {
     }
   }
 
-  // Apply default fast 60 FPS high quality immediately
-  setQuality('high');
+  setQuality('medium');
 
   return {
     setSize,

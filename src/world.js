@@ -65,6 +65,8 @@ export class GameWorld {
     this.sunLight = null;
     this.lastShadowPos = new THREE.Vector2(9999, 9999);
     this.oceanMat = null;
+    this.oceanShaderMesh = null;
+    this.oceanSimpleMesh = null;
 
     this.zoneCenter = new THREE.Vector2(0, 0);
     this.zoneRadius = 210;
@@ -185,6 +187,13 @@ export class GameWorld {
     }
   }
 
+  setGraphicsQuality(level) {
+    const useFancy = level === 'high' || level === 'ultra';
+    if (this.oceanShaderMesh) this.oceanShaderMesh.visible = useFancy;
+    if (this.oceanSimpleMesh) this.oceanSimpleMesh.visible = !useFancy;
+    if (this.dustMotes) this.dustMotes.visible = level === 'ultra';
+  }
+
   // Keep shadow map sharp around active camera while moving in 2m steps
   updateSunShadowFocus(focusPos) {
     if (!this.sunLight) return;
@@ -204,10 +213,30 @@ export class GameWorld {
   buildTerrain() {
     const ocean = createRaytracedOcean();
     this.oceanMat = ocean.material;
-    this.group.add(ocean.mesh);
+    this.oceanShaderMesh = ocean.mesh;
+    this.oceanShaderMesh.visible = false; // Enabled in high/ultra modes
+    this.group.add(this.oceanShaderMesh);
+
+    // Lightweight ocean for medium/low PCs (zero per-pixel trigonometric waves!)
+    const simpleGeo = new THREE.PlaneGeometry(1600, 1600);
+    simpleGeo.rotateX(-Math.PI / 2);
+    this.oceanSimpleMesh = new THREE.Mesh(
+      simpleGeo,
+      new THREE.MeshLambertMaterial({ color: 0x0e6b99 })
+    );
+    this.oceanSimpleMesh.position.y = -0.52;
+    this.group.add(this.oceanSimpleMesh);
+
+    const foam = new THREE.Mesh(
+      new THREE.RingGeometry(193, 200, 48),
+      new THREE.MeshBasicMaterial({ color: 0xdff8ff, transparent: true, opacity: 0.35, side: THREE.DoubleSide })
+    );
+    foam.rotation.x = -Math.PI / 2;
+    foam.position.y = -0.42;
+    this.group.add(foam);
 
     const size = MAP_HALF * 2;
-    const segs = 110;
+    const segs = 76;
     const geo = new THREE.PlaneGeometry(size, size, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
@@ -1428,11 +1457,11 @@ export class GameWorld {
       prop.rotation.z += dt * 36;
     }
 
-    if (this.oceanMat) {
+    if (this.oceanMat && this.oceanShaderMesh?.visible) {
       this.oceanMat.uniforms.uTime.value = time;
     }
 
-    if (this.dustMotes) {
+    if (this.dustMotes && this.dustMotes.visible) {
       this.dustMotes.rotation.y = time * 0.012;
     }
 

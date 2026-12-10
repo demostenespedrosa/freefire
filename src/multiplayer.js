@@ -1,16 +1,13 @@
 import * as THREE from 'three';
-import Peer from 'peerjs';
+import mqtt from 'mqtt';
 import { createCharacterRig } from './characterMesh.js';
 import { createWeaponInstance } from './weapons.js';
 
-const PEER_PREFIX = 'FIREZONE2026-';
-const ICE_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
+const CLOUD_BROKERS = [
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+];
+const TOPIC_ROOT = 'firezone-br/v2/r';
 
 function makeRoomCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -35,7 +32,7 @@ function createNameplateSprite(name, isAlly) {
   canvas.width = 256;
   canvas.height = 64;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = isAlly ? 'rgba(0, 160, 220, 0.78)' : 'rgba(180, 24, 42, 0.78)';
+  ctx.fillStyle = isAlly ? 'rgba(0, 160, 220, 0.82)' : 'rgba(180, 24, 42, 0.82)';
   ctx.beginPath();
   ctx.roundRect(16, 12, 224, 40, 12);
   ctx.fill();
@@ -61,15 +58,15 @@ export class MultiplayerClient {
   constructor(scene) {
     this.scene = scene;
     this.ws = null;
-    this.peer = null;
-    this.p2pConns = new Map(); // peerId -> DataConnection (host side)
-    this.hostConn = null; // DataConnection (guest side)
-    this.transport = 'none'; // 'ws' | 'p2p' | 'none'
+    this.mqttClient = null;
+    this.brokerIndex = 0;
+    this.transport = 'none'; // 'ws' | 'cloud' | 'none'
 
     this.connected = false;
-    this.myId = null;
+    this.myId = 'p_' + Math.random().toString(36).slice(2, 9);
     this.room = null;
-    this.p2pRoomInternal = null; // host authoritative state in P2P mode
+    this.cloudRoomInternal = null;
+    this.subscribedCode = null;
     this.remotePlayers = new Map();
     this.handlers = {};
     this.sendTimer = 0;
@@ -88,8 +85,8 @@ export class MultiplayerClient {
     if (customWs || isLocalOrLanHost()) {
       this.tryConnectWebSocket(customWs);
     } else {
-      // Static cloud hosting (Vercel / Netlify / GitHub Pages): use WebRTC P2P directly!
-      this.enableP2PMode();
+      // Vercel / public hosting -> reliable Cloud WSS Relay (works across all Wi-Fi / 4G / NAT!)
+      this.connectCloudRelay();
     }
   }
 
@@ -106,9 +103,9 @@ export class MultiplayerClient {
       if (!settled) {
         settled = true;
         try { ws.close(); } catch {}
-        this.enableP2PMode();
+        this.connectCloudRelay();
       }
-    }, 1800);
+    }, 1600);
 
     ws.addEventListener('open', () => {
       settled = true;
@@ -122,7 +119,7 @@ export class MultiplayerClient {
       if (!settled) {
         settled = true;
         clearTimeout(fallbackTimer);
-        this.enableP2PMode();
+        this.connectCloudRelay();
       }
     });
 
@@ -146,32 +143,105 @@ export class MultiplayerClient {
     });
   }
 
-  enableP2PMode() {
-    if (this.transport === 'p2p') return;
-    this.transport = 'p2p';
-    this.connected = true;
-    this.myId = 'p_' + Math.random().toString(36).slice(2, 9);
-    this.emitLocal('connection', { online: true, mode: 'P2P' });
-    this.emitLocal('welcome', this.myId);
+  connectCloudRelay(brokerIdx = 0) {
+    if (this.mqttClient) {
+      try { this.mqttClient.end(true); } catch {}
+      this.mqttClient = null;
+    }
+
+    this.brokerIndex = brokerIdx;
+    const brokerUrl = CLOUD_BROKERS[brokerIdx % CLOUD_BROKERS.length];
+    let openedOnce = false;
+
+    const client = mqtt.connect(brokerUrl, {
+      clientId: 'fz_' + this.myId + '_' + Math.random().toString(36).slice(2, 5),
+      clean: true,
+      connectTimeout: 5000,
+      reconnectPeriod: 2500,
+      keepalive: 25,
+    });
+    this.mqttClient = client;
+
+    const fallbackTimer = setTimeout(() => {
+      if (!openedOnce && brokerIdx + 1 < CLOUD_BROKERS.length) {
+        this.connectCloudRelay(brokerIdx + 1);
+      }
+    }, 5500);
+
+    client.on('connect', () => {
+      openedOnce = true;
+      clearTimeout(fallbackTimer);
+      this.transport = 'cloud';
+      this.connected = true;
+      this.emitLocal('connection', { online: true, mode: 'Nuvem' });
+      this.emitLocal('welcome', this.myId);
+
+      // Re-subscribe if already in a room after reconnect
+      if (this.subscribedCode) {
+        this.subscribeRoomTopics(this.subscribedCode, Boolean(this.cloudRoomInternal));
+      }
+    });
+
+    client.on('offline', () => {
+      if (this.transport === 'cloud') {
+        this.connected = false;
+        this.emitLocal('connection', { online: false, mode: 'Reconectando...' });
+      }
+    });
+
+    client.on('error', () => {
+      if (!openedOnce && brokerIdx + 1 < CLOUD_BROKERS.length) {
+        clearTimeout(fallbackTimer);
+        this.connectCloudRelay(brokerIdx + 1);
+      }
+    });
+
+    client.on('message', (topic, payloadBuf) => {
+      let msg;
+      try {
+        msg = JSON.parse(payloadBuf.toString());
+      } catch {
+        return;
+      }
+
+      if (!this.subscribedCode) return;
+      const base = `${TOPIC_ROOT}/${this.subscribedCode}`;
+
+      // Host receives incoming messages from players
+      if (topic === `${base}/host` && this.cloudRoomInternal) {
+        this.cloudHostProcessMessage(msg._from || msg.senderId, msg);
+        return;
+      }
+
+      // Broadcast or private message to this client
+      if (topic === `${base}/bc` || topic === `${base}/to/${this.myId}`) {
+        if (msg._from === this.myId && msg._skipSelf) return;
+        this.handleProtocolMessage(msg);
+      }
+    });
   }
 
-  destroyPeer() {
-    for (const conn of this.p2pConns.values()) {
-      try { conn.close(); } catch {}
-    }
-    this.p2pConns.clear();
-    if (this.hostConn) {
-      try { this.hostConn.close(); } catch {}
-      this.hostConn = null;
-    }
-    if (this.peer) {
-      try { this.peer.destroy(); } catch {}
-      this.peer = null;
-    }
-    this.p2pRoomInternal = null;
+  subscribeRoomTopics(code, asHost) {
+    if (!this.mqttClient) return;
+    const base = `${TOPIC_ROOT}/${code}`;
+    const topics = [`${base}/bc`, `${base}/to/${this.myId}`];
+    if (asHost) topics.push(`${base}/host`);
+    this.mqttClient.subscribe(topics, { qos: 0 });
   }
 
-  // Unified message dispatcher (handles both WebSocket and WebRTC P2P messages!)
+  unsubscribeCurrentRoomTopics() {
+    if (!this.mqttClient || !this.subscribedCode) return;
+    const base = `${TOPIC_ROOT}/${this.subscribedCode}`;
+    this.mqttClient.unsubscribe([`${base}/bc`, `${base}/to/${this.myId}`, `${base}/host`]);
+    this.subscribedCode = null;
+  }
+
+  cloudPublish(topic, payload, retain = false) {
+    if (!this.mqttClient || !this.mqttClient.connected) return;
+    this.mqttClient.publish(topic, JSON.stringify(payload), { qos: 0, retain });
+  }
+
+  // Unified message dispatcher
   handleProtocolMessage(msg) {
     if (msg.type === 'welcome') {
       this.myId = msg.id;
@@ -222,10 +292,10 @@ export class MultiplayerClient {
   }
 
   // ===========================================================================
-  // P2P HOST AUTHORITATIVE LOGIC (Runs in browser when hosting on Vercel!)
+  // CLOUD RELAY HOST AUTHORITATIVE LOGIC (Runs in Host's browser on Vercel!)
   // ===========================================================================
-  p2pSerializeRoom() {
-    const r = this.p2pRoomInternal;
+  cloudSerializeRoom() {
+    const r = this.cloudRoomInternal;
     return {
       code: r.code,
       hostId: r.hostId,
@@ -242,66 +312,58 @@ export class MultiplayerClient {
     };
   }
 
-  p2pBroadcast(payload, excludeId = null) {
-    for (const [pid, conn] of this.p2pConns.entries()) {
-      if (pid !== excludeId && conn.open) {
-        conn.send(payload);
-      }
-    }
+  cloudBroadcast(payload, excludeId = null) {
+    const r = this.cloudRoomInternal;
+    if (!r) return;
+    const msg = { ...payload, _from: this.myId, _skipSelf: excludeId === this.myId };
+    this.cloudPublish(`${TOPIC_ROOT}/${r.code}/bc`, msg);
     if (excludeId !== this.myId) {
       this.handleProtocolMessage(payload);
     }
   }
 
-  p2pSendTo(targetId, payload) {
+  cloudSendTo(targetId, payload) {
     if (targetId === this.myId) {
       this.handleProtocolMessage(payload);
       return;
     }
-    const conn = this.p2pConns.get(targetId);
-    if (conn && conn.open) conn.send(payload);
+    const r = this.cloudRoomInternal;
+    if (!r) return;
+    this.cloudPublish(`${TOPIC_ROOT}/${r.code}/to/${targetId}`, payload);
   }
 
-  p2pCheckVictory() {
-    const r = this.p2pRoomInternal;
+  cloudCheckVictory() {
+    const r = this.cloudRoomInternal;
     if (!r || r.state !== 'PLAYING') return;
     const aliveHumans = Array.from(r.players.values()).filter((p) => p.alive);
-    const aliveBots = r.aliveBots;
 
-    if (r.mode === 'squad') {
-      if (aliveHumans.length === 0) {
-        r.state = 'LOBBY';
-        this.p2pBroadcast({ type: 'match_end', victory: false, winnerName: 'Bots' });
-      } else if (aliveBots <= 0) {
-        r.state = 'LOBBY';
-        this.p2pBroadcast({ type: 'match_end', victory: true, winnerName: 'ESQUADRÃO' });
-      }
-    } else {
-      if (aliveHumans.length + aliveBots <= 1) {
-        r.state = 'LOBBY';
-        const winner = aliveHumans[0];
-        this.p2pBroadcast({
-          type: 'match_end',
-          victory: Boolean(winner),
-          winnerId: winner?.id || null,
-          winnerName: winner?.name || 'Bot',
-        });
-      }
+    if (aliveHumans.length === 0) {
+      r.state = 'LOBBY';
+      this.cloudBroadcast({ type: 'match_end', victory: false, winnerName: 'Zona Segura' });
+    } else if (r.startedWithPlayers >= 2 && aliveHumans.length === 1) {
+      r.state = 'LOBBY';
+      const winner = aliveHumans[0];
+      this.cloudBroadcast({
+        type: 'match_end',
+        victory: true,
+        winnerId: winner.id,
+        winnerName: winner.name,
+      });
     }
   }
 
-  p2pHostProcessMessage(senderId, msg) {
-    const r = this.p2pRoomInternal;
-    if (!r) return;
+  cloudHostProcessMessage(senderId, msg) {
+    const r = this.cloudRoomInternal;
+    if (!r || !senderId) return;
     const sender = r.players.get(senderId);
 
     if (msg.type === 'p2p_hello') {
       if (r.state !== 'LOBBY') {
-        this.p2pSendTo(senderId, { type: 'error', message: 'Partida já está em andamento nesta sala.' });
+        this.cloudSendTo(senderId, { type: 'error', message: 'Partida já está em andamento nesta sala.' });
         return;
       }
-      if (r.players.size >= 8) {
-        this.p2pSendTo(senderId, { type: 'error', message: 'Sala cheia (máximo 8 jogadores).' });
+      if (r.players.size >= 50 && !r.players.has(senderId)) {
+        this.cloudSendTo(senderId, { type: 'error', message: 'Sala cheia (máximo 50 jogadores).' });
         return;
       }
       r.players.set(senderId, {
@@ -311,9 +373,16 @@ export class MultiplayerClient {
         alive: true,
         kills: 0,
       });
-      const serialized = this.p2pSerializeRoom();
-      this.p2pSendTo(senderId, { type: 'room_joined', room: serialized });
-      this.p2pBroadcast({ type: 'room_updated', room: serialized }, senderId);
+      const serialized = this.cloudSerializeRoom();
+      this.cloudSendTo(senderId, { type: 'room_joined', room: serialized });
+      this.cloudBroadcast({ type: 'room_updated', room: serialized }, senderId);
+      return;
+    }
+
+    if (msg.type === 'guest_leave' && sender) {
+      r.players.delete(senderId);
+      this.cloudBroadcast({ type: 'player_left', id: senderId, room: this.cloudSerializeRoom() });
+      this.cloudCheckVictory();
       return;
     }
 
@@ -322,37 +391,39 @@ export class MultiplayerClient {
     if (msg.type === 'update_profile') {
       if (msg.name) sender.name = String(msg.name).slice(0, 14);
       if (msg.skin) sender.skin = msg.skin;
-      this.p2pBroadcast({ type: 'room_updated', room: this.p2pSerializeRoom() });
+      this.cloudBroadcast({ type: 'room_updated', room: this.cloudSerializeRoom() });
     } else if (msg.type === 'set_mode' && senderId === this.myId && r.state === 'LOBBY') {
       r.mode = msg.mode === 'pvp' ? 'pvp' : 'squad';
-      this.p2pBroadcast({ type: 'room_updated', room: this.p2pSerializeRoom() });
+      this.cloudBroadcast({ type: 'room_updated', room: this.cloudSerializeRoom() });
     } else if (msg.type === 'start_match' && senderId === this.myId && r.state === 'LOBBY') {
       r.state = 'PLAYING';
       r.takenLoot.clear();
-      const botCount = Math.max(4, 20 - r.players.size);
-      r.aliveBots = botCount;
+      // Multiplayer rooms have 0 bots — strictly real players!
+      const botCount = 0;
+      r.aliveBots = 0;
+      r.startedWithPlayers = r.players.size;
       for (const p of r.players.values()) {
         p.alive = true;
         p.kills = 0;
       }
       const seed = Math.floor(Math.random() * 1000000);
       const planeAngle = Math.random() * Math.PI * 2;
-      this.p2pBroadcast({
+      this.cloudBroadcast({
         type: 'match_start',
         seed,
         planeAngle,
         botCount,
-        room: this.p2pSerializeRoom(),
+        room: this.cloudSerializeRoom(),
       });
     } else if (msg.type === 'player_state') {
-      this.p2pBroadcast({ ...msg, type: 'remote_state', id: senderId }, senderId);
+      this.cloudBroadcast({ ...msg, type: 'remote_state', id: senderId }, senderId);
     } else if (msg.type === 'shoot_vfx') {
-      this.p2pBroadcast({ ...msg, type: 'remote_shoot', id: senderId }, senderId);
+      this.cloudBroadcast({ ...msg, type: 'remote_shoot', id: senderId }, senderId);
     } else if (msg.type === 'hit_player') {
       if (r.mode !== 'pvp') return;
       const target = r.players.get(msg.targetId);
       if (!target || !target.alive) return;
-      this.p2pSendTo(msg.targetId, {
+      this.cloudSendTo(msg.targetId, {
         type: 'take_damage',
         damage: msg.damage,
         hitPart: msg.hitPart,
@@ -362,7 +433,7 @@ export class MultiplayerClient {
     } else if (msg.type === 'bot_hit_player' && senderId === this.myId) {
       const target = r.players.get(msg.targetId);
       if (!target || !target.alive) return;
-      this.p2pSendTo(msg.targetId, {
+      this.cloudSendTo(msg.targetId, {
         type: 'take_damage',
         damage: msg.damage,
         hitPart: msg.hitPart,
@@ -374,7 +445,7 @@ export class MultiplayerClient {
       sender.alive = false;
       const killer = msg.attackerId ? r.players.get(msg.attackerId) : null;
       if (killer) killer.kills++;
-      this.p2pBroadcast({
+      this.cloudBroadcast({
         type: 'kill_event',
         killerId: msg.attackerId || null,
         killerName: msg.attackerName || 'Zona Segura',
@@ -382,22 +453,22 @@ export class MultiplayerClient {
         victimName: sender.name,
         isHeadshot: Boolean(msg.isHeadshot),
       });
-      this.p2pCheckVictory();
+      this.cloudCheckVictory();
     } else if (msg.type === 'pickup_loot') {
       if (r.takenLoot.has(msg.lootId)) return;
       r.takenLoot.add(msg.lootId);
-      this.p2pSendTo(senderId, { type: 'loot_confirmed', lootId: msg.lootId });
-      this.p2pBroadcast({ type: 'loot_taken', lootId: msg.lootId }, senderId);
+      this.cloudSendTo(senderId, { type: 'loot_confirmed', lootId: msg.lootId });
+      this.cloudBroadcast({ type: 'loot_taken', lootId: msg.lootId }, senderId);
     } else if (msg.type === 'spawn_loot_drop') {
-      this.p2pBroadcast({ type: 'remote_loot_spawn', items: msg.items });
+      this.cloudBroadcast({ type: 'remote_loot_spawn', items: msg.items });
     } else if (msg.type === 'gloo_spawn') {
-      this.p2pBroadcast({ ...msg, type: 'remote_gloo_spawn' }, senderId);
+      this.cloudBroadcast({ ...msg, type: 'remote_gloo_spawn' }, senderId);
     } else if (msg.type === 'gloo_damage') {
-      this.p2pBroadcast({ ...msg, type: 'remote_gloo_damage' }, senderId);
+      this.cloudBroadcast({ ...msg, type: 'remote_gloo_damage' }, senderId);
     } else if (msg.type === 'bots_sync' && senderId === this.myId) {
       r.aliveBots = msg.aliveCount;
-      this.p2pBroadcast({ type: 'remote_bots_sync', bots: msg.bots, zone: msg.zone }, this.myId);
-      if (msg.aliveCount <= 0) this.p2pCheckVictory();
+      this.cloudBroadcast({ type: 'remote_bots_sync', bots: msg.bots, zone: msg.zone }, this.myId);
+      if (msg.aliveCount <= 0) this.cloudCheckVictory();
     } else if (msg.type === 'bot_hit') {
       this.handleProtocolMessage({
         type: 'remote_bot_hit',
@@ -411,7 +482,7 @@ export class MultiplayerClient {
       r.aliveBots = msg.aliveCount;
       const killer = msg.killerId ? r.players.get(msg.killerId) : null;
       if (killer) killer.kills++;
-      this.p2pBroadcast({
+      this.cloudBroadcast({
         type: 'kill_event',
         killerId: msg.killerId,
         killerName: msg.killerName,
@@ -420,7 +491,7 @@ export class MultiplayerClient {
         isHeadshot: Boolean(msg.isHeadshot),
         isBotVictim: true,
       });
-      this.p2pCheckVictory();
+      this.cloudCheckVictory();
     }
   }
 
@@ -432,11 +503,14 @@ export class MultiplayerClient {
       if (this.ws && this.ws.readyState === 1) {
         this.ws.send(JSON.stringify(payload));
       }
-    } else if (this.transport === 'p2p') {
-      if (this.p2pRoomInternal) {
-        this.p2pHostProcessMessage(this.myId, payload);
-      } else if (this.hostConn && this.hostConn.open) {
-        this.hostConn.send(payload);
+    } else if (this.transport === 'cloud') {
+      if (this.cloudRoomInternal) {
+        this.cloudHostProcessMessage(this.myId, payload);
+      } else if (this.subscribedCode) {
+        this.cloudPublish(`${TOPIC_ROOT}/${this.subscribedCode}/host`, {
+          ...payload,
+          _from: this.myId,
+        });
       }
     }
   }
@@ -449,75 +523,46 @@ export class MultiplayerClient {
     return !this.room || this.room.hostId === this.myId;
   }
 
-  createRoom(name, skin, mode = 'squad') {
+  createRoom(name, skin, _mode = 'pvp') {
     if (this.transport === 'ws') {
-      this.send({ type: 'create_room', name, skin, mode });
+      this.send({ type: 'create_room', name, skin, mode: 'pvp' });
       return;
     }
 
-    // WebRTC P2P Room Creation (works on Vercel!)
-    this.destroyPeer();
-    const attemptCreate = (retries = 3) => {
-      const code = makeRoomCode();
-      const peer = new Peer(PEER_PREFIX + code, { config: ICE_CONFIG });
-      this.peer = peer;
+    if (this.transport !== 'cloud' || !this.mqttClient?.connected) {
+      this.emitLocal('error', 'Aguarde conectar na Nuvem para criar uma sala...');
+      return;
+    }
 
-      peer.on('open', (id) => {
-        this.myId = id;
-        const players = new Map();
-        players.set(id, {
-          id,
-          name: String(name || 'SOBREVIVENTE').slice(0, 14),
-          skin: skin || 'classic',
-          alive: true,
-          kills: 0,
-        });
-        this.p2pRoomInternal = {
-          code,
-          hostId: id,
-          mode: mode === 'pvp' ? 'pvp' : 'squad',
-          state: 'LOBBY',
-          players,
-          takenLoot: new Set(),
-          aliveBots: 0,
-        };
-        this.handleProtocolMessage({ type: 'room_joined', room: this.p2pSerializeRoom() });
-      });
+    this.unsubscribeCurrentRoomTopics();
+    const code = makeRoomCode();
+    const players = new Map();
+    players.set(this.myId, {
+      id: this.myId,
+      name: String(name || 'SOBREVIVENTE').slice(0, 14),
+      skin: skin || 'classic',
+      alive: true,
+      kills: 0,
+    });
 
-      peer.on('connection', (conn) => {
-        this.p2pConns.set(conn.peer, conn);
-        conn.on('data', (data) => {
-          this.p2pHostProcessMessage(conn.peer, data);
-        });
-        conn.on('close', () => {
-          this.p2pConns.delete(conn.peer);
-          if (this.p2pRoomInternal && this.p2pRoomInternal.players.has(conn.peer)) {
-            this.p2pRoomInternal.players.delete(conn.peer);
-            this.p2pBroadcast({
-              type: 'player_left',
-              id: conn.peer,
-              room: this.p2pSerializeRoom(),
-            });
-            this.p2pCheckVictory();
-          }
-        });
-      });
-
-      peer.on('error', (err) => {
-        if (err.type === 'unavailable-id' && retries > 0) {
-          peer.destroy();
-          attemptCreate(retries - 1);
-        } else {
-          this.emitLocal('error', `Erro P2P ao criar sala (${err.type || 'rede'}).`);
-        }
-      });
+    this.cloudRoomInternal = {
+      code,
+      hostId: this.myId,
+      mode: 'pvp',
+      state: 'LOBBY',
+      players,
+      takenLoot: new Set(),
+      aliveBots: 0,
+      startedWithPlayers: 1,
     };
 
-    attemptCreate();
+    this.subscribedCode = code;
+    this.subscribeRoomTopics(code, true);
+    this.handleProtocolMessage({ type: 'room_joined', room: this.cloudSerializeRoom() });
   }
 
   joinRoom(code, name, skin) {
-    const cleanCode = String(code || '').trim().toUpperCase();
+    const cleanCode = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!cleanCode) return;
 
     if (this.transport === 'ws') {
@@ -525,52 +570,38 @@ export class MultiplayerClient {
       return;
     }
 
-    // WebRTC P2P Room Join
-    this.destroyPeer();
-    const peer = new Peer({ config: ICE_CONFIG });
-    this.peer = peer;
+    if (this.transport !== 'cloud' || !this.mqttClient?.connected) {
+      this.emitLocal('error', 'Conectando à Nuvem... Tente clicar em ENTRAR novamente em 2s.');
+      return;
+    }
 
-    peer.on('open', (id) => {
-      this.myId = id;
-      const conn = peer.connect(PEER_PREFIX + cleanCode, { reliable: true });
-      this.hostConn = conn;
+    this.unsubscribeCurrentRoomTopics();
+    this.cloudRoomInternal = null;
+    this.room = null;
+    this.subscribedCode = cleanCode;
+    this.subscribeRoomTopics(cleanCode, false);
 
-      const timeout = setTimeout(() => {
-        if (!this.room) {
-          this.emitLocal('error', `Sala "${cleanCode}" não encontrada ou líder offline.`);
-        }
-      }, 6500);
-
-      conn.on('open', () => {
-        clearTimeout(timeout);
-        conn.send({ type: 'p2p_hello', name, skin });
+    const sendHello = () => {
+      this.cloudPublish(`${TOPIC_ROOT}/${cleanCode}/host`, {
+        type: 'p2p_hello',
+        _from: this.myId,
+        name: String(name || 'SOBREVIVENTE').slice(0, 14),
+        skin: skin || 'classic',
       });
+    };
 
-      conn.on('data', (data) => {
-        clearTimeout(timeout);
-        this.handleProtocolMessage(data);
-      });
+    // Short delay ensures MQTT subscription is registered before host responds
+    setTimeout(sendHello, 120);
+    setTimeout(() => {
+      if (!this.room && this.subscribedCode === cleanCode) sendHello();
+    }, 1200);
 
-      conn.on('close', () => {
-        this.room = null;
-        this.clearRemotePlayers();
-        this.emitLocal('room', null);
-        this.emitLocal('error', 'Conexão com o líder da sala foi encerrada.');
-      });
-
-      conn.on('error', () => {
-        clearTimeout(timeout);
-        this.emitLocal('error', `Não foi possível conectar à sala "${cleanCode}".`);
-      });
-    });
-
-    peer.on('error', (err) => {
-      const msg =
-        err.type === 'peer-unavailable'
-          ? `Sala "${cleanCode}" não encontrada.`
-          : `Falha na conexão P2P (${err.type || 'rede'}).`;
-      this.emitLocal('error', msg);
-    });
+    setTimeout(() => {
+      if (!this.room && this.subscribedCode === cleanCode) {
+        this.unsubscribeCurrentRoomTopics();
+        this.emitLocal('error', `Sala "${cleanCode}" não encontrada ou líder offline.`);
+      }
+    }, 5500);
   }
 
   leaveRoom() {
@@ -578,7 +609,16 @@ export class MultiplayerClient {
       this.send({ type: 'leave_room' });
       return;
     }
-    this.destroyPeer();
+    if (this.cloudRoomInternal) {
+      this.cloudBroadcast({ type: 'error', message: 'O líder encerrou a sala.' }, this.myId);
+      this.cloudRoomInternal = null;
+    } else if (this.subscribedCode) {
+      this.cloudPublish(`${TOPIC_ROOT}/${this.subscribedCode}/host`, {
+        type: 'guest_leave',
+        _from: this.myId,
+      });
+    }
+    this.unsubscribeCurrentRoomTopics();
     this.handleProtocolMessage({ type: 'room_left' });
   }
 
@@ -700,7 +740,9 @@ export class MultiplayerClient {
 
     if (this.room && this.room.state === 'PLAYING') {
       this.sendTimer += dt;
-      if (this.sendTimer >= 0.05) {
+      const count = this.room.players?.length || 1;
+      const sendInterval = count > 25 ? 0.12 : count > 8 ? 0.08 : 0.05;
+      if (this.sendTimer >= sendInterval) {
         this.sendTimer = 0;
         this.send({
           type: 'player_state',
